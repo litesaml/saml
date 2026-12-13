@@ -4,6 +4,29 @@
 All notable changes to this project will be documented in this file.
 <!--- END HEADER -->
 
+## 6.0.0 (2026-12-13)
+
+### Breaking Changes
+
+* `handleAuthnResponse()`, `handleLogoutRequest()` and `handleLogoutResponse()` require a `Validate` context, and check messages before returning their content ([GHSA-49gj-fqgq-mhw7](https://github.com/litesaml/saml/security/advisories/GHSA-49gj-fqgq-mhw7))
+* `handleAuthnResponse()` requires an `InResponseTo` context, or `AllowUnsolicited` for IdP-initiated SSO ([GHSA-49gj-fqgq-mhw7](https://github.com/litesaml/saml/security/advisories/GHSA-49gj-fqgq-mhw7))
+* `sendAuthnResponse()` encrypts the whole assertion when any attribute is marked encrypted, instead of emitting a plain and an encrypted assertion ([#20](https://github.com/litesaml/saml/issues/20))
+* Require lightsaml 6.2.2
+
+### Security
+
+* Check the signature, issuer, destination and `InResponseTo` of received messages, and the bearer subject confirmation, validity window, audience and replays of assertions ([GHSA-49gj-fqgq-mhw7](https://github.com/litesaml/saml/security/advisories/GHSA-49gj-fqgq-mhw7))
+* Issue assertions with `Conditions` (validity window, `AudienceRestriction`), `SubjectConfirmationData` (`Recipient`, `NotOnOrAfter`, `InResponseTo`) and an `AuthnStatement` ([GHSA-wjvc-h9j4-mhfv](https://github.com/litesaml/saml/security/advisories/GHSA-wjvc-h9j4-mhfv))
+
+### Features
+
+* Accept responses where only the assertions are signed ([#17](https://github.com/litesaml/saml/issues/17))
+* New contexts: `RequestId`, `InResponseTo`, `AllowUnsolicited`, `ReplayStore`, `ClockSkew`, `AssertionLifetime`; `sendLogoutResponse()` accepts a context
+
+### Bug Fixes
+
+* Do not emit an empty `AttributeStatement` ([#20](https://github.com/litesaml/saml/issues/20))
+
 ## 5.0.1 (2026-10-17)
 
 ### Bug Fixes
