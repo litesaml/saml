@@ -7,6 +7,7 @@ use Litesaml\Enums\Status;
 use Litesaml\Exceptions\SamlException;
 use Litesaml\Models\Messages\AuthnRequest;
 use Litesaml\Models\Messages\AuthnResponse;
+use Litesaml\Models\Messages\Context\AllowUnsolicited;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\InResponseTo;
@@ -307,7 +308,7 @@ class ServiceProviderWrapperTest extends TestCase
         $this->expectExceptionMessage('Invalid signature');
 
         $request = $this->makePostRequest('/acs', ['SAMLResponse' => $this->fixture('authn_response', deflate: false)]);
-        $this->makeSpWrapper()->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdp())));
+        $this->makeSpWrapper()->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdp()), new InResponseTo('REQUEST-ID')));
     }
 
     #[Test]
@@ -320,7 +321,7 @@ class ServiceProviderWrapperTest extends TestCase
         parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
         $request = $this->makeGetRequest('/acs', $params);
 
-        $message = $this->makeSpWrapper()->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning())));
+        $message = $this->makeSpWrapper()->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()));
 
         $this->assertInstanceOf(AuthnResponse::class, $message);
     }
@@ -337,7 +338,7 @@ class ServiceProviderWrapperTest extends TestCase
 
         $request = $this->makePostRequest('/acs', $response->getData());
 
-        $message = $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning())));
+        $message = $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()));
 
         $this->assertInstanceOf(AuthnResponse::class, $message);
     }
@@ -361,7 +362,7 @@ class ServiceProviderWrapperTest extends TestCase
 
         $request = $this->makePostRequest('/acs', $data);
 
-        $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning())));
+        $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()));
     }
 
     #[Test]
@@ -400,7 +401,7 @@ class ServiceProviderWrapperTest extends TestCase
         );
 
         $request = $this->makePostRequest('/acs', ['SAMLResponse' => base64_encode($wrapped)]);
-        $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning())));
+        $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()));
     }
 
     #[Test]

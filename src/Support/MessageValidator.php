@@ -14,6 +14,7 @@ use Litesaml\Exceptions\SamlException;
 use Litesaml\Models\Descriptors\Endpoint;
 use Litesaml\Models\Descriptors\Entity;
 use Litesaml\Models\Descriptors\Sp;
+use Litesaml\Models\Messages\Context\AllowUnsolicited;
 use Litesaml\Models\Messages\Context\ClockSkew;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\InResponseTo;
@@ -52,7 +53,7 @@ final class MessageValidator
 
         $this->assertIssuer($response->getIssuer()?->getValue(), $issuer, 'Response', required: false);
         $this->assertDestination($response->getDestination(), $sp->acs);
-        $this->assertInResponseTo($response, $expectedRequestId);
+        $this->assertSolicited($response, $expectedRequestId, $context->first(AllowUnsolicited::class) !== null);
 
         if (!$response->getStatus()?->isSuccess()) {
             // An error response carries no identity: its status is returned to the application. A
@@ -84,8 +85,9 @@ final class MessageValidator
             }
         }
 
+        // The subject confirmation must answer the same request as the response (none if unsolicited).
         foreach ($assertions as $assertion) {
-            $this->validateAssertion($assertion, $issuer, $sp, $expectedRequestId, $now, $skew);
+            $this->validateAssertion($assertion, $issuer, $sp, $response->getInResponseTo(), $now, $skew);
         }
 
         $this->assertNotReplayed($assertions, $issuer, $context, $now, $skew);
@@ -142,14 +144,14 @@ final class MessageValidator
         }
     }
 
-    private function validateAssertion(Assertion $assertion, Entity $issuer, Sp $sp, ?string $expectedRequestId, int $now, int $skew): void
+    private function validateAssertion(Assertion $assertion, Entity $issuer, Sp $sp, ?string $responseInResponseTo, int $now, int $skew): void
     {
         if (null === $assertion->getId() || '' === $assertion->getId()) {
             throw new SamlException('Assertion has no ID');
         }
 
         $this->assertIssuer($assertion->getIssuer()?->getValue(), $issuer, 'Assertion', required: true);
-        $this->assertBearerConfirmation($assertion, $sp, $expectedRequestId, $now, $skew);
+        $this->assertBearerConfirmation($assertion, $sp, $responseInResponseTo, $now, $skew);
         $this->assertConditions($assertion->getConditions(), $sp, $now, $skew);
     }
 
@@ -157,7 +159,7 @@ final class MessageValidator
      * SAML Profiles 4.1.4.2: a bearer SubjectConfirmation whose data has the ACS as Recipient and a
      * NotOnOrAfter in the future.
      */
-    private function assertBearerConfirmation(Assertion $assertion, Sp $sp, ?string $expectedRequestId, int $now, int $skew): void
+    private function assertBearerConfirmation(Assertion $assertion, Sp $sp, ?string $responseInResponseTo, int $now, int $skew): void
     {
         foreach ($assertion->getSubject()?->getBearerConfirmations() ?? [] as $confirmation) {
             $data = $confirmation->getSubjectConfirmationData();
@@ -175,7 +177,7 @@ final class MessageValidator
                 continue;
             }
 
-            if ($expectedRequestId !== null && $data->getInResponseTo() !== null && $data->getInResponseTo() !== $expectedRequestId) {
+            if ($data->getInResponseTo() !== null && $data->getInResponseTo() !== $responseInResponseTo) {
                 continue;
             }
 
@@ -266,6 +268,31 @@ final class MessageValidator
     {
         if ($destination !== null && $destination !== $expected->location) {
             throw new SamlException(sprintf('Destination "%s" does not match "%s"', $destination, $expected->location));
+        }
+    }
+
+    /**
+     * An AuthnResponse must answer the request the SP sent (InResponseTo context). An unsolicited
+     * response (no InResponseTo) is only accepted with AllowUnsolicited.
+     */
+    private function assertSolicited(Response $response, ?string $expectedRequestId, bool $allowUnsolicited): void
+    {
+        if ($expectedRequestId === null && !$allowUnsolicited) {
+            throw new SamlException('An InResponseTo context (or AllowUnsolicited for IdP-initiated SSO) is required to handle an AuthnResponse');
+        }
+
+        $inResponseTo = $response->getInResponseTo();
+
+        if ($inResponseTo === null) {
+            if (!$allowUnsolicited) {
+                throw new SamlException('Unsolicited response rejected: it answers no request');
+            }
+
+            return;
+        }
+
+        if ($inResponseTo !== $expectedRequestId) {
+            throw new SamlException('Response does not answer the expected request');
         }
     }
 

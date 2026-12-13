@@ -11,9 +11,16 @@ use Litesaml\Models\Descriptors\PrivateKey;
 use Litesaml\Models\Descriptors\PublicKey;
 use Litesaml\Models\Descriptors\Sp;
 use Litesaml\Models\Messages\AuthnResponse;
+use Litesaml\Models\Messages\Context\AllowUnsolicited;
+use Litesaml\Models\Messages\Context\AssertionLifetime;
+use Litesaml\Models\Messages\Context\Attribute;
+use Litesaml\Models\Messages\Context\ClockSkew;
+use Litesaml\Models\Messages\Context\Context;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\InResponseTo;
+use Litesaml\Models\Messages\Context\NameId;
 use Litesaml\Models\Messages\Context\ReplayStore;
+use Litesaml\Models\Messages\Context\SessionIndex;
 use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\ServiceProviderWrapper;
 use Litesaml\Support\MessageHandler;
@@ -154,15 +161,36 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
 
     /**
      * Sends an AuthnResponse from a signing IdP and hands it to the SP, validated against that IdP.
+     * Unless the contexts say otherwise, the response answers a request with a shared ID.
      */
     protected function roundTripAuthnResponse(Sp $sp, ContextList $idpContext, ContextList $spContext = new ContextList()): AuthnResponse
     {
-        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse($sp, $idpContext);
+        $requestId = $spContext->first(InResponseTo::class) ?? $idpContext->first(InResponseTo::class) ?? new InResponseTo('_' . bin2hex(random_bytes(10)));
+        $idpContexts = $idpContext->first(InResponseTo::class) !== null ? [] : [$requestId];
+        $spContexts = $spContext->first(InResponseTo::class) !== null ? [] : [$requestId];
+
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse(
+            $sp,
+            new ContextList(...$this->contexts($idpContext), ...$idpContexts),
+        );
 
         return $this->makeSpWrapper($sp)->handleAuthnResponse(
             $this->makeGetRequest('/acs', $this->redirectParams($response)),
-            new ContextList(new Validate($this->makeIdpWithSigning()), ...$spContext->all(InResponseTo::class), ...$spContext->all(ReplayStore::class)),
+            new ContextList(new Validate($this->makeIdpWithSigning()), ...$this->contexts($spContext), ...$spContexts),
         );
+    }
+
+    /**
+     * @return Context[]
+     */
+    private function contexts(ContextList $list): array
+    {
+        $result = [];
+        foreach ([Attribute::class, NameId::class, SessionIndex::class, AssertionLifetime::class, InResponseTo::class, ReplayStore::class, AllowUnsolicited::class, ClockSkew::class] as $class) {
+            $result = [...$result, ...$list->all($class)];
+        }
+
+        return $result;
     }
 
     protected function makeMessageHandler(): MessageHandler

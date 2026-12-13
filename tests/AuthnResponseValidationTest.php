@@ -26,6 +26,7 @@ use LightSaml\Store\Id\IdArrayStore;
 use Litesaml\Enums\Status;
 use Litesaml\Exceptions\SamlException;
 use Litesaml\Models\Messages\AuthnResponse;
+use Litesaml\Models\Messages\Context\AllowUnsolicited;
 use Litesaml\Models\Messages\Context\ClockSkew;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\InResponseTo;
@@ -149,7 +150,7 @@ class AuthnResponseValidationTest extends TestCase
 
         $this->expectException(SamlException::class);
         $this->expectExceptionMessage('Assertion is not valid yet');
-        $this->handle($response, new ContextList(new Validate($this->makeIdpWithSigning()), new ClockSkew(0)));
+        $this->handle($response, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited(), new ClockSkew(0)));
     }
 
     #[Test]
@@ -213,15 +214,60 @@ class AuthnResponseValidationTest extends TestCase
     public function rejects_an_unsolicited_response_when_the_request_id_is_given(): void
     {
         $this->expectException(SamlException::class);
-        $this->expectExceptionMessage('Response does not answer the expected request');
+        $this->expectExceptionMessage('Unsolicited response rejected: it answers no request');
 
         $this->handle($this->response(), new ContextList(new Validate($this->makeIdpWithSigning()), new InResponseTo('REQUEST-ID')));
     }
 
     #[Test]
+    public function requires_in_response_to_or_allow_unsolicited(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('An InResponseTo context (or AllowUnsolicited for IdP-initiated SSO) is required to handle an AuthnResponse');
+
+        $this->handle($this->response(inResponseTo: 'REQUEST-ID'), new ContextList(new Validate($this->makeIdpWithSigning())));
+    }
+
+    #[Test]
+    public function allow_unsolicited_accepts_idp_initiated_responses_only(): void
+    {
+        $context = new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited());
+
+        $this->assertTrue($this->handle($this->response(), $context)->isSuccess());
+
+        // A response that answers a request this endpoint does not know is not unsolicited.
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Response does not answer the expected request');
+        $this->handle($this->response(inResponseTo: 'SOME-REQUEST'), $context);
+    }
+
+    #[Test]
+    public function an_endpoint_can_accept_both_its_request_and_idp_initiated_responses(): void
+    {
+        $context = new ContextList(new Validate($this->makeIdpWithSigning()), new InResponseTo('REQUEST-ID'), new AllowUnsolicited());
+
+        $this->assertTrue($this->handle($this->response(inResponseTo: 'REQUEST-ID'), $context)->isSuccess());
+        $this->assertTrue($this->handle($this->response(), $context)->isSuccess());
+    }
+
+    #[Test]
+    public function rejects_a_subject_confirmation_answering_another_request(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Assertion has no valid bearer subject confirmation for this service provider');
+
+        $response = $this->response(signResponse: false);
+        foreach ($response->getFirstAssertion()?->getSubject()?->getBearerConfirmations() ?? [] as $confirmation) {
+            $confirmation->getSubjectConfirmationData()?->setInResponseTo('OTHER-REQUEST');
+        }
+
+        $this->handle($this->sign($response));
+    }
+
+    #[Test]
     public function rejects_a_replayed_assertion(): void
     {
-        $context = new ContextList(new Validate($this->makeIdpWithSigning()), new ReplayStore(new IdArrayStore()));
+        $context = new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited(), new ReplayStore(new IdArrayStore()));
         $response = $this->response();
 
         $this->handle($response, $context);
@@ -271,7 +317,7 @@ class AuthnResponseValidationTest extends TestCase
 
         return $this->makeSpWrapper($this->makeSpWithPostAcs())->handleAuthnResponse(
             $this->makePostRequest('/acs', ['SAMLResponse' => base64_encode($xml)]),
-            $context ?? new ContextList(new Validate($this->makeIdpWithSigning())),
+            $context ?? new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()),
         );
     }
 
