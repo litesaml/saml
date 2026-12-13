@@ -8,6 +8,7 @@ use LightSaml\Binding\BindingFactory;
 use LightSaml\Context\Profile\MessageContext;
 use LightSaml\Credential\KeyHelper;
 use LightSaml\Credential\X509Certificate;
+use LightSaml\Model\Assertion\Assertion;
 use LightSaml\Model\Protocol\SamlMessage;
 use LightSaml\Model\XmlDSig\AbstractSignatureReader;
 use LightSaml\Model\XmlDSig\SignatureWriter;
@@ -106,6 +107,30 @@ final class MessageHandler
         }
 
         return true;
+    }
+
+    /**
+     * Validates the signature carried by an assertion (enveloped in the assertion element) against
+     * the issuer's signing certificate. lightsaml's SignatureXmlReader enforces that the signature
+     * has a single Reference to the enclosing element, so a valid signature covers this assertion.
+     */
+    public function validateAssertionSignature(Assertion $assertion, Entity $issuer): bool
+    {
+        $signatureReader = $assertion->getSignature();
+
+        if (!$issuer->signing || !$signatureReader instanceof SignatureXmlReader) {
+            return false;
+        }
+
+        try {
+            $key = KeyHelper::createPublicKey(
+                (new X509Certificate())->loadPem($issuer->signing->publicKey->toPem())
+            );
+
+            return $signatureReader->validate($key);
+        } catch (Exception) {
+            return false;
+        }
     }
 
     /**

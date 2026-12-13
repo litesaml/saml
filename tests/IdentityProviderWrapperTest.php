@@ -8,6 +8,8 @@ use Litesaml\Models\Messages\AuthnResponse;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\NameId;
+use Litesaml\Models\Messages\Context\RequestId;
+use Litesaml\Models\Messages\Context\SessionIndex;
 use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\Models\Messages\LogoutRequest;
 use Litesaml\Models\Messages\LogoutResponse;
@@ -78,15 +80,12 @@ class IdentityProviderWrapperTest extends TestCase
             new Attribute(name: 'roles', values: ['admin', 'editor']),
         );
 
-        $response = $this->makeIdpWrapper()->sendAuthnResponse($this->makeSp(), $context);
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse($this->makeSp(), $context);
 
         $this->assertEquals(302, $response->getStatusCode());
         $this->assertStringContainsString('https://sp.localhost/acs', $response->getHeaderLine('Location'));
 
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
-        $authnResponse = $this->makeSpWrapper()->handleAuthnResponse(
-            $this->makeGetRequest('/acs', $params)
-        );
+        $authnResponse = $this->roundTripAuthnResponse($this->makeSp(), $context);
 
         $this->assertEquals(['user@example.com'], $authnResponse->getAttributeByName('email')?->values);
         $this->assertEquals(['admin', 'editor'], $authnResponse->getAttributeByName('roles')?->values);
@@ -95,17 +94,10 @@ class IdentityProviderWrapperTest extends TestCase
     #[Test]
     public function can_send_authn_response_with_name_id(): void
     {
-        $context = new ContextList(
+        $authnResponse = $this->roundTripAuthnResponse($this->makeSp(), new ContextList(
             new Attribute(name: 'email', values: ['user@example.com']),
             new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'),
-        );
-
-        $response = $this->makeIdpWrapper()->sendAuthnResponse($this->makeSp(), $context);
-
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
-        $authnResponse = $this->makeSpWrapper()->handleAuthnResponse(
-            $this->makeGetRequest('/acs', $params)
-        );
+        ));
 
         $this->assertEquals('user@example.com', $authnResponse->nameId?->value);
         $this->assertEquals('urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $authnResponse->nameId?->format);
@@ -144,13 +136,20 @@ class IdentityProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_logout_request(): void
     {
-        $request = $this->makeGetRequest('/slo', ['SAMLRequest' => $this->fixture('logout_request')]);
+        $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutRequest($this->makeIdp(), new ContextList(
+            new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'),
+            new SessionIndex('SESSION-INDEX-ID'),
+            new RequestId('LOGOUT-REQUEST-ID'),
+        ));
 
-        $message = $this->makeIdpWrapper()->handleLogoutRequest($request);
+        $message = $this->makeIdpWrapper()->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeSpWithSigning())),
+        );
 
         $this->assertInstanceOf(LogoutRequest::class, $message);
         $this->assertEquals('LOGOUT-REQUEST-ID', $message->id);
-        $this->assertEquals('https://idp.localhost', $message->issuer);
+        $this->assertEquals('https://sp.localhost', $message->issuer);
         $this->assertEquals('user@example.com', $message->nameId?->value);
         $this->assertEquals('urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $message->nameId?->format);
         $this->assertEquals('SESSION-INDEX-ID', $message->sessionIndex);
@@ -159,13 +158,15 @@ class IdentityProviderWrapperTest extends TestCase
     #[Test]
     public function can_send_logout_request_with_name_id_format(): void
     {
-        $response = $this->makeIdpWrapper()->sendLogoutRequest(
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendLogoutRequest(
             $this->makeSp(),
             new ContextList(new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent')),
         );
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
 
-        $message = $this->makeSpWrapper()->handleLogoutRequest($this->makeGetRequest('/slo', $params));
+        $message = $this->makeSpWrapper()->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning())),
+        );
 
         $this->assertEquals('user@example.com', $message->nameId?->value);
         $this->assertEquals('urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $message->nameId?->format);
@@ -174,34 +175,27 @@ class IdentityProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_logout_response(): void
     {
-        $request = $this->makeGetRequest('/slo', ['SAMLResponse' => $this->fixture('logout_response')]);
+        $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutResponse($this->makeIdp());
 
-        $message = $this->makeIdpWrapper()->handleLogoutResponse($request);
+        $message = $this->makeIdpWrapper()->handleLogoutResponse(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeSpWithSigning())),
+        );
 
         $this->assertInstanceOf(LogoutResponse::class, $message);
-        $this->assertEquals('LOGOUT-RESPONSE-ID', $message->id);
-        $this->assertEquals('https://idp.localhost', $message->issuer);
+        $this->assertEquals('https://sp.localhost', $message->issuer);
     }
 
     #[Test]
     public function send_authn_response_with_encrypted_attribute(): void
     {
-        $context = new ContextList(
+        $authnResponse = $this->roundTripAuthnResponse($this->makeSpWithEncryption(), new ContextList(
             new Attribute(name: 'email', values: ['user@example.com']),
             new Attribute(name: 'roles', values: ['admin'], encrypted: true),
-        );
-
-        $sp = $this->makeSpWithEncryption();
-        $response = $this->makeIdpWrapper()->sendAuthnResponse($sp, $context);
-
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
-        $authnResponse = $this->makeSpWrapper($sp)->handleAuthnResponse(
-            $this->makeGetRequest('/acs', $params)
-        );
+        ));
 
         $this->assertInstanceOf(AuthnResponse::class, $authnResponse);
         $this->assertEquals(['user@example.com'], $authnResponse->getAttributeByName('email')?->values);
-        $this->assertFalse($authnResponse->getAttributeByName('email')?->encrypted);
         $this->assertEquals(['admin'], $authnResponse->getAttributeByName('roles')?->values);
         $this->assertTrue($authnResponse->getAttributeByName('roles')?->encrypted);
     }
@@ -261,8 +255,12 @@ class IdentityProviderWrapperTest extends TestCase
         $this->expectException(SamlException::class);
         $this->expectExceptionMessage('Invalid signature');
 
-        $request = $this->makeGetRequest('/slo', ['SAMLRequest' => $this->fixture('logout_request')]);
-        $this->makeIdpWrapper()->handleLogoutRequest($request, new ContextList(new Validate($this->makeSp())));
+        // Signed by the SP, validated against an entity with the same ID but no certificate.
+        $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutRequest($this->makeIdp(), new ContextList(new NameId('user@example.com')));
+        $this->makeIdpWrapper()->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeSp())),
+        );
     }
 
     #[Test]
@@ -286,7 +284,7 @@ class IdentityProviderWrapperTest extends TestCase
         $this->expectExceptionMessage('Invalid signature');
 
         $request = $this->makeGetRequest('/slo', ['SAMLResponse' => $this->fixture('logout_response')]);
-        $this->makeIdpWrapper()->handleLogoutResponse($request, new ContextList(new Validate($this->makeSp())));
+        $this->makeIdpWrapper()->handleLogoutResponse($request, new ContextList(new Validate($this->makeIdp())));
     }
 
     #[Test]

@@ -21,7 +21,6 @@ use LightSaml\Model\Protocol\AuthnRequest as LightSamlAuthnRequest;
 use LightSaml\Model\Protocol\LogoutRequest as LightSamlLogoutRequest;
 use LightSaml\Model\Protocol\LogoutResponse as LightSamlLogoutResponse;
 use LightSaml\Model\Protocol\NameIDPolicy;
-use LightSaml\Model\Protocol\SamlMessage;
 use LightSaml\Model\Protocol\Status as LightSamlStatus;
 use LightSaml\Model\Protocol\StatusCode;
 use LightSaml\SamlConstants;
@@ -34,24 +33,29 @@ use Litesaml\Models\Messages\AuthnRequest;
 use Litesaml\Models\Messages\AuthnResponse;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
+use Litesaml\Models\Messages\Context\InResponseTo;
 use Litesaml\Models\Messages\Context\NameId;
 use Litesaml\Models\Messages\Context\NameIdPolicyFormat;
 use Litesaml\Models\Messages\Context\RelayState;
+use Litesaml\Models\Messages\Context\RequestId;
 use Litesaml\Models\Messages\Context\SessionIndex;
-use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\Models\Messages\LogoutRequest;
 use Litesaml\Models\Messages\LogoutResponse;
 use Litesaml\Support\MessageHandler;
+use Litesaml\Support\MessageValidator;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 
 class ServiceProviderWrapper
 {
+    private MessageValidator $validator;
+
     public function __construct(
         private Sp $sp,
         private MessageHandler $messageHandler,
     ) {
+        $this->validator = new MessageValidator($messageHandler);
     }
 
     public function generateMetadata(): string
@@ -101,7 +105,7 @@ class ServiceProviderWrapper
         $authnRequest = (new LightSamlAuthnRequest())
             ->setAssertionConsumerServiceURL($this->sp->acs->location)
             ->setProtocolBinding($this->sp->acs->getBinding())
-            ->setID(Helper::generateID())
+            ->setID($context->first(RequestId::class)?->value ?? Helper::generateID())
             ->setIssueInstant(new DateTime())
             ->setDestination($recipient->sso->location)
             ->setIssuer(new Issuer($this->sp->entityId))
@@ -114,6 +118,14 @@ class ServiceProviderWrapper
         return $this->messageHandler->send($authnRequest, $this->sp, $recipient->sso);
     }
 
+    /**
+     * The response is only returned once it has passed every check: signature (on the response or on
+     * every assertion), issuer, destination, InResponseTo (when given), and for each assertion the
+     * bearer subject confirmation, the validity window, the audience and the replay store (when given).
+     *
+     * Required context: Validate (the trusted IdP). Recommended: InResponseTo (the RequestId of the
+     * AuthnRequest you sent) and ReplayStore.
+     */
     public function handleAuthnResponse(ServerRequestInterface $request, ContextList $context = new ContextList()): AuthnResponse
     {
         $message = $this->messageHandler->unpack($request);
@@ -122,29 +134,10 @@ class ServiceProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $attributes = [];
-        $nameId = null;
-        $sessionIndex = null;
+        $this->validator->requireValidate($context);
 
-        foreach ($message->getAllAssertions() as $assertion) {
-            if ($nameId === null) {
-                $subjectNameId = $assertion->getSubject()?->getNameID();
-                $nameId = $subjectNameId !== null ? new NameId($subjectNameId->getValue(), $subjectNameId->getFormat()) : null;
-            }
-
-            if ($sessionIndex === null) {
-                $sessionIndex = $assertion->getFirstAuthnStatement()?->getSessionIndex();
-            }
-
-            foreach ($assertion->getAllAttributeStatements() as $attributeStatement) {
-                foreach ($attributeStatement->getAllAttributes() as $attribute) {
-                    $attributes[] = new Attribute(
-                        name: $attribute->getName(),
-                        values: $attribute->getAllAttributeValues() ?? [],
-                    );
-                }
-            }
-        }
+        $plainAssertions = $message->getAllAssertions();
+        $decryptedAssertions = [];
 
         foreach ($message->getAllEncryptedAssertions() as $encryptedAssertion) {
             if (!$encryptedAssertion instanceof EncryptedAssertionReader) {
@@ -161,36 +154,46 @@ class ServiceProviderWrapper
             // The key transport algorithm is taken from the incoming XML, not from $key. Since
             // xmlseclibs 4 an RSA-1.5 encrypted key is rejected here by default (Bleichenbacher).
             try {
-                $assertion = $encryptedAssertion->decryptAssertion($key, new DeserializationContext());
+                $decryptedAssertions[] = $encryptedAssertion->decryptAssertion($key, new DeserializationContext());
             } catch (Exception $e) {
                 throw new SamlException('Failed to decrypt assertion: ' . $e->getMessage(), previous: $e);
             }
+        }
 
-            if ($nameId === null) {
-                $subjectNameId = $assertion->getSubject()?->getNameID();
-                $nameId = $subjectNameId !== null ? new NameId($subjectNameId->getValue(), $subjectNameId->getFormat()) : null;
-            }
+        $this->validator->validateAuthnResponse($message, [...$plainAssertions, ...$decryptedAssertions], $this->sp, $context);
 
-            if ($sessionIndex === null) {
-                $sessionIndex = $assertion->getFirstAuthnStatement()?->getSessionIndex();
-            }
+        $attributes = [];
+        $nameId = null;
+        $sessionIndex = null;
 
-            foreach ($assertion->getAllAttributeStatements() as $attributeStatement) {
-                foreach ($attributeStatement->getAllAttributes() as $attribute) {
-                    $attributes[] = new Attribute(
-                        name: $attribute->getName(),
-                        values: $attribute->getAllAttributeValues() ?? [],
-                        encrypted: true,
-                    );
+        foreach ([[$plainAssertions, false], [$decryptedAssertions, true]] as [$assertions, $encrypted]) {
+            foreach ($assertions as $assertion) {
+                if ($nameId === null) {
+                    $subjectNameId = $assertion->getSubject()?->getNameID();
+                    $nameId = $subjectNameId !== null ? new NameId($subjectNameId->getValue(), $subjectNameId->getFormat()) : null;
+                }
+
+                if ($sessionIndex === null) {
+                    $sessionIndex = $assertion->getFirstAuthnStatement()?->getSessionIndex();
+                }
+
+                foreach ($assertion->getAllAttributeStatements() as $attributeStatement) {
+                    foreach ($attributeStatement->getAllAttributes() as $attribute) {
+                        $attributes[] = new Attribute(
+                            name: $attribute->getName(),
+                            values: $attribute->getAllAttributeValues() ?? [],
+                            encrypted: $encrypted,
+                        );
+                    }
                 }
             }
         }
 
         $statusUrn = $message->getStatus()?->getStatusCode()?->getValue();
 
-        $dto = new AuthnResponse(
+        return new AuthnResponse(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: $message->getIssuer()?->getValue() ?? $this->validator->requireValidate($context)->issuer->entityId,
             attributes: $attributes,
             status: $statusUrn !== null ? Status::fromUrn($statusUrn) : null,
             nameId: $nameId,
@@ -198,10 +201,6 @@ class ServiceProviderWrapper
             sessionIndex: $sessionIndex,
             relayState: $message->getRelayState(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
     }
 
     public function handleAuthnRequest(ServerRequestInterface $request, ContextList $context = new ContextList()): AuthnRequest
@@ -212,16 +211,14 @@ class ServiceProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new AuthnRequest(
+        $this->validator->validateAuthnRequestIfRequested($message, null, $context);
+
+        return new AuthnRequest(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: $message->getIssuer()?->getValue() ?? throw new SamlException('Request has no Issuer'),
             relayState: $message->getRelayState(),
             nameIdPolicyFormat: $message->getNameIDPolicy()?->getFormat(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
     }
 
     public function sendLogoutRequest(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
@@ -231,7 +228,7 @@ class ServiceProviderWrapper
         $sessionIndex = $context->first(SessionIndex::class)?->value;
 
         $logoutRequest = (new LightSamlLogoutRequest())
-            ->setID(Helper::generateID())
+            ->setID($context->first(RequestId::class)?->value ?? Helper::generateID())
             ->setIssueInstant(new DateTime())
             ->setDestination($recipient->slo->location)
             ->setIssuer(new Issuer($this->sp->entityId))
@@ -242,7 +239,7 @@ class ServiceProviderWrapper
         return $this->messageHandler->send($logoutRequest, $this->sp, $recipient->slo);
     }
 
-    public function sendLogoutResponse(Entity $recipient): ResponseInterface
+    public function sendLogoutResponse(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
         $logoutResponse = (new LightSamlLogoutResponse())
             ->setStatus(new LightSamlStatus(new StatusCode(SamlConstants::STATUS_SUCCESS)))
@@ -250,6 +247,11 @@ class ServiceProviderWrapper
             ->setIssueInstant(new DateTime())
             ->setDestination($recipient->slo->location)
             ->setIssuer(new Issuer($this->sp->entityId));
+
+        $inResponseTo = $context->first(InResponseTo::class)?->value;
+        if ($inResponseTo !== null) {
+            $logoutResponse->setInResponseTo($inResponseTo);
+        }
 
         return $this->messageHandler->send($logoutResponse, $this->sp, $recipient->slo);
     }
@@ -262,17 +264,15 @@ class ServiceProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new LogoutRequest(
+        $this->validator->validateLogoutMessage($message, $this->sp->slo, $context);
+
+        return new LogoutRequest(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: (string) $message->getIssuer()?->getValue(),
             nameId: new NameId($message->getNameID()->getValue(), $message->getNameID()->getFormat()),
             sessionIndex: $message->getSessionIndex(),
             relayState: $message->getRelayState(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
     }
 
     public function handleLogoutResponse(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutResponse
@@ -283,27 +283,12 @@ class ServiceProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new LogoutResponse(
+        $this->validator->validateLogoutMessage($message, $this->sp->slo, $context);
+
+        return new LogoutResponse(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: (string) $message->getIssuer()?->getValue(),
             relayState: $message->getRelayState(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
-    }
-
-    private function validateIfRequested(SamlMessage $message, ContextList $context): void
-    {
-        $validate = $context->first(Validate::class);
-
-        if ($validate === null) {
-            return;
-        }
-
-        if (!$this->messageHandler->validateSignature($message, $validate->issuer)) {
-            throw new SamlException('Invalid signature');
-        }
     }
 }

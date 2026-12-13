@@ -9,11 +9,16 @@ use LightSaml\Helper;
 use LightSaml\Model\Assertion\Assertion;
 use LightSaml\Model\Assertion\Attribute as LightSamlAttribute;
 use LightSaml\Model\Assertion\AttributeStatement;
+use LightSaml\Model\Assertion\AudienceRestriction;
+use LightSaml\Model\Assertion\AuthnContext;
+use LightSaml\Model\Assertion\AuthnStatement;
+use LightSaml\Model\Assertion\Conditions;
 use LightSaml\Model\Assertion\EncryptedAssertionWriter;
 use LightSaml\Model\Assertion\Issuer;
 use LightSaml\Model\Assertion\NameID as LightSamlNameID;
 use LightSaml\Model\Assertion\Subject;
 use LightSaml\Model\Assertion\SubjectConfirmation;
+use LightSaml\Model\Assertion\SubjectConfirmationData;
 use LightSaml\Model\Metadata\EntityDescriptor;
 use LightSaml\Model\Metadata\IdpSsoDescriptor;
 use LightSaml\Model\Metadata\KeyDescriptor;
@@ -23,7 +28,6 @@ use LightSaml\Model\Protocol\AuthnRequest as LightSamlAuthnRequest;
 use LightSaml\Model\Protocol\LogoutRequest as LightSamlLogoutRequest;
 use LightSaml\Model\Protocol\LogoutResponse as LightSamlLogoutResponse;
 use LightSaml\Model\Protocol\Response as LightSamlAuthnResponse;
-use LightSaml\Model\Protocol\SamlMessage;
 use LightSaml\Model\Protocol\Status;
 use LightSaml\Model\Protocol\StatusCode;
 use LightSaml\SamlConstants;
@@ -32,25 +36,31 @@ use Litesaml\Models\Descriptors\Entity;
 use Litesaml\Models\Descriptors\Idp;
 use Litesaml\Models\Descriptors\Sp;
 use Litesaml\Models\Messages\AuthnRequest;
+use Litesaml\Models\Messages\Context\AssertionLifetime;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
+use Litesaml\Models\Messages\Context\InResponseTo;
 use Litesaml\Models\Messages\Context\NameId;
 use Litesaml\Models\Messages\Context\RelayState;
+use Litesaml\Models\Messages\Context\RequestId;
 use Litesaml\Models\Messages\Context\SessionIndex;
-use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\Models\Messages\LogoutRequest;
 use Litesaml\Models\Messages\LogoutResponse;
 use Litesaml\Support\MessageHandler;
+use Litesaml\Support\MessageValidator;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
 
 class IdentityProviderWrapper
 {
+    private MessageValidator $validator;
+
     public function __construct(
         private Idp $idp,
         private MessageHandler $messageHandler,
     ) {
+        $this->validator = new MessageValidator($messageHandler);
     }
 
     public function generateMetadata(): string
@@ -87,81 +97,92 @@ class IdentityProviderWrapper
         return (string) $serializationContext->getDocument()->saveXML();
     }
 
+    /**
+     * Issues a single assertion for the recipient SP: bearer subject confirmation (Recipient = ACS,
+     * NotOnOrAfter, InResponseTo), Conditions (validity window, AudienceRestriction = SP entity ID) and
+     * an AuthnStatement. The whole assertion is encrypted when any attribute is marked encrypted.
+     *
+     * Context: InResponseTo (the ID of the AuthnRequest you answer, see AuthnRequest::$id), NameId,
+     * Attribute, SessionIndex, AssertionLifetime.
+     */
     public function sendAuthnResponse(Sp $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
         $attributes = $context->all(Attribute::class);
         $nameId = $context->first(NameId::class);
+        $inResponseTo = $context->first(InResponseTo::class)?->value;
+        $lifetime = $context->first(AssertionLifetime::class)?->seconds ?? AssertionLifetime::DEFAULT;
+        $now = time();
 
         $response = new LightSamlAuthnResponse();
 
         $response
             ->setStatus(new Status(new StatusCode(SamlConstants::STATUS_SUCCESS)))
             ->setID(Helper::generateID())
-            ->setIssueInstant(new DateTime())
+            ->setIssueInstant(new DateTime('@' . $now))
             ->setDestination($recipient->acs->location)
             ->setIssuer(new Issuer($this->idp->entityId));
 
-        $plainAttributes = array_values(array_filter($attributes, fn ($a) => !$a->encrypted));
-        $encryptedAttributes = array_values(array_filter($attributes, fn ($a) => $a->encrypted));
+        if ($inResponseTo !== null) {
+            $response->setInResponseTo($inResponseTo);
+        }
 
-        if (!empty($plainAttributes) || empty($encryptedAttributes)) {
+        $subjectConfirmationData = (new SubjectConfirmationData())
+            ->setRecipient($recipient->acs->location)
+            ->setNotOnOrAfter($now + $lifetime);
+        if ($inResponseTo !== null) {
+            $subjectConfirmationData->setInResponseTo($inResponseTo);
+        }
+
+        $subject = (new Subject())
+            ->addSubjectConfirmation(
+                (new SubjectConfirmation())
+                    ->setMethod(SamlConstants::CONFIRMATION_METHOD_BEARER)
+                    ->setSubjectConfirmationData($subjectConfirmationData)
+            );
+
+        if ($nameId !== null) {
+            $subject->setNameID(new LightSamlNameID($nameId->value, $nameId->format));
+        }
+
+        $assertion = (new Assertion())
+            ->setId(Helper::generateID())
+            ->setIssueInstant(new DateTime('@' . $now))
+            ->setIssuer(new Issuer($this->idp->entityId))
+            ->setSubject($subject)
+            ->setConditions(
+                (new Conditions())
+                    ->setNotBefore($now)
+                    ->setNotOnOrAfter($now + $lifetime)
+                    ->addItem(new AudienceRestriction([$recipient->entityId]))
+            )
+            ->addItem(
+                (new AuthnStatement())
+                    ->setAuthnInstant($now)
+                    ->setSessionIndex($context->first(SessionIndex::class)?->value ?? Helper::generateID())
+                    ->setAuthnContext((new AuthnContext())->setAuthnContextClassRef(SamlConstants::AUTHN_CONTEXT_UNSPECIFIED))
+            );
+
+        // An AttributeStatement must contain at least one attribute (SAML schema).
+        if ($attributes !== []) {
             $attributeStatement = new AttributeStatement();
-            foreach ($plainAttributes as $attribute) {
+            foreach ($attributes as $attribute) {
                 $lightSamlAttribute = new LightSamlAttribute($attribute->name);
                 foreach ($attribute->values as $value) {
                     $lightSamlAttribute->addAttributeValue($value);
                 }
                 $attributeStatement->addAttribute($lightSamlAttribute);
             }
-
-            $subject = (new Subject())
-                ->addSubjectConfirmation(
-                    (new SubjectConfirmation())->setMethod(SamlConstants::CONFIRMATION_METHOD_BEARER)
-                );
-
-            if ($nameId !== null) {
-                $subject->setNameID(new LightSamlNameID($nameId->value, $nameId->format));
-            }
-
-            $response->addAssertion(
-                (new Assertion())
-                    ->setId(Helper::generateID())
-                    ->setIssueInstant(new DateTime())
-                    ->setIssuer($response->getIssuer())
-                    ->setSubject($subject)
-                    ->addItem($attributeStatement)
-            );
+            $assertion->addItem($attributeStatement);
         }
 
-        if (!empty($encryptedAttributes)) {
+        $encrypt = array_filter($attributes, fn (Attribute $attribute) => $attribute->encrypted) !== [];
+
+        if (!$encrypt) {
+            $response->addAssertion($assertion);
+        } else {
             if ($recipient->encryption === null) {
                 throw new SamlException('No encryption certificate configured on recipient SP');
             }
-
-            $attributeStatement = new AttributeStatement();
-            foreach ($encryptedAttributes as $attribute) {
-                $lightSamlAttribute = new LightSamlAttribute($attribute->name);
-                foreach ($attribute->values as $value) {
-                    $lightSamlAttribute->addAttributeValue($value);
-                }
-                $attributeStatement->addAttribute($lightSamlAttribute);
-            }
-
-            $subject = (new Subject())
-                ->addSubjectConfirmation(
-                    (new SubjectConfirmation())->setMethod(SamlConstants::CONFIRMATION_METHOD_BEARER)
-                );
-
-            if ($nameId !== null) {
-                $subject->setNameID(new LightSamlNameID($nameId->value, $nameId->format));
-            }
-
-            $assertion = (new Assertion())
-                ->setId(Helper::generateID())
-                ->setIssueInstant(new DateTime())
-                ->setIssuer($response->getIssuer())
-                ->setSubject($subject)
-                ->addItem($attributeStatement);
 
             $encKey = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, ['type' => 'public']);
             $encKey->loadKey($recipient->encryption->publicKey->toPem(), false, true);
@@ -184,16 +205,14 @@ class IdentityProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new AuthnRequest(
+        $this->validator->validateAuthnRequestIfRequested($message, $this->idp->sso, $context);
+
+        return new AuthnRequest(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: $message->getIssuer()?->getValue() ?? throw new SamlException('Request has no Issuer'),
             relayState: $message->getRelayState(),
             nameIdPolicyFormat: $message->getNameIDPolicy()?->getFormat(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
     }
 
     public function sendLogoutRequest(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
@@ -203,7 +222,7 @@ class IdentityProviderWrapper
         $sessionIndex = $context->first(SessionIndex::class)?->value;
 
         $logoutRequest = (new LightSamlLogoutRequest())
-            ->setID(Helper::generateID())
+            ->setID($context->first(RequestId::class)?->value ?? Helper::generateID())
             ->setIssueInstant(new DateTime())
             ->setDestination($recipient->slo->location)
             ->setIssuer(new Issuer($this->idp->entityId))
@@ -214,7 +233,7 @@ class IdentityProviderWrapper
         return $this->messageHandler->send($logoutRequest, $this->idp, $recipient->slo);
     }
 
-    public function sendLogoutResponse(Entity $recipient): ResponseInterface
+    public function sendLogoutResponse(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
         $logoutResponse = (new LightSamlLogoutResponse())
             ->setStatus(new Status(new StatusCode(SamlConstants::STATUS_SUCCESS)))
@@ -222,6 +241,11 @@ class IdentityProviderWrapper
             ->setIssueInstant(new DateTime())
             ->setDestination($recipient->slo->location)
             ->setIssuer(new Issuer($this->idp->entityId));
+
+        $inResponseTo = $context->first(InResponseTo::class)?->value;
+        if ($inResponseTo !== null) {
+            $logoutResponse->setInResponseTo($inResponseTo);
+        }
 
         return $this->messageHandler->send($logoutResponse, $this->idp, $recipient->slo);
     }
@@ -234,17 +258,15 @@ class IdentityProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new LogoutRequest(
+        $this->validator->validateLogoutMessage($message, $this->idp->slo, $context);
+
+        return new LogoutRequest(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: (string) $message->getIssuer()?->getValue(),
             nameId: new NameId($message->getNameID()->getValue(), $message->getNameID()->getFormat()),
             sessionIndex: $message->getSessionIndex(),
             relayState: $message->getRelayState(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
     }
 
     public function handleLogoutResponse(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutResponse
@@ -255,27 +277,12 @@ class IdentityProviderWrapper
             throw new SamlException('Wrong request received');
         }
 
-        $dto = new LogoutResponse(
+        $this->validator->validateLogoutMessage($message, $this->idp->slo, $context);
+
+        return new LogoutResponse(
             id: $message->getID(),
-            issuer: $message->getIssuer()->getValue(),
+            issuer: (string) $message->getIssuer()?->getValue(),
             relayState: $message->getRelayState(),
         );
-
-        $this->validateIfRequested($message, $context);
-
-        return $dto;
-    }
-
-    private function validateIfRequested(SamlMessage $message, ContextList $context): void
-    {
-        $validate = $context->first(Validate::class);
-
-        if ($validate === null) {
-            return;
-        }
-
-        if (!$this->messageHandler->validateSignature($message, $validate->issuer)) {
-            throw new SamlException('Invalid signature');
-        }
     }
 }

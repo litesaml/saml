@@ -10,9 +10,15 @@ use Litesaml\Models\Descriptors\Idp;
 use Litesaml\Models\Descriptors\PrivateKey;
 use Litesaml\Models\Descriptors\PublicKey;
 use Litesaml\Models\Descriptors\Sp;
+use Litesaml\Models\Messages\AuthnResponse;
+use Litesaml\Models\Messages\Context\ContextList;
+use Litesaml\Models\Messages\Context\InResponseTo;
+use Litesaml\Models\Messages\Context\ReplayStore;
+use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\ServiceProviderWrapper;
 use Litesaml\Support\MessageHandler;
 use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 abstract class TestCase extends \PHPUnit\Framework\TestCase
@@ -130,6 +136,32 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
             sso: new Endpoint('https://idp.localhost/sso', BindingType::REDIRECT),
             slo: new Endpoint('https://idp.localhost/slo', BindingType::REDIRECT),
             nameIdFormats: $nameIdFormats,
+        );
+    }
+
+    /**
+     * Query parameters of an HTTP-Redirect binding response, as the receiving party gets them.
+     *
+     * @return array<string, string>
+     */
+    protected function redirectParams(ResponseInterface $response): array
+    {
+        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
+
+        /** @var array<string, string> $params */
+        return $params;
+    }
+
+    /**
+     * Sends an AuthnResponse from a signing IdP and hands it to the SP, validated against that IdP.
+     */
+    protected function roundTripAuthnResponse(Sp $sp, ContextList $idpContext, ContextList $spContext = new ContextList()): AuthnResponse
+    {
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse($sp, $idpContext);
+
+        return $this->makeSpWrapper($sp)->handleAuthnResponse(
+            $this->makeGetRequest('/acs', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning()), ...$spContext->all(InResponseTo::class), ...$spContext->all(ReplayStore::class)),
         );
     }
 

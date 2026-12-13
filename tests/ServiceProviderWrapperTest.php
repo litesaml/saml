@@ -9,9 +9,12 @@ use Litesaml\Models\Messages\AuthnRequest;
 use Litesaml\Models\Messages\AuthnResponse;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
+use Litesaml\Models\Messages\Context\InResponseTo;
 use Litesaml\Models\Messages\Context\NameId;
 use Litesaml\Models\Messages\Context\NameIdPolicyFormat;
 use Litesaml\Models\Messages\Context\RelayState;
+use Litesaml\Models\Messages\Context\RequestId;
+use Litesaml\Models\Messages\Context\SessionIndex;
 use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\Models\Messages\LogoutRequest;
 use Litesaml\Models\Messages\LogoutResponse;
@@ -31,19 +34,14 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function handle_authn_response_decrypts_encrypted_assertions(): void
     {
-        $sp = $this->makeSpWithEncryption();
-        $context = new ContextList(
+        $message = $this->roundTripAuthnResponse($this->makeSpWithEncryption(), new ContextList(
             new Attribute(name: 'email', values: ['user@example.com']),
             new Attribute(name: 'roles', values: ['admin'], encrypted: true),
-        );
+        ));
 
-        $response = $this->makeIdpWrapper()->sendAuthnResponse($sp, $context);
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
-        $message = $this->makeSpWrapper($sp)->handleAuthnResponse($this->makeGetRequest('/acs', $params));
-
-        $this->assertInstanceOf(AuthnResponse::class, $message);
+        // Any encrypted attribute makes the IdP encrypt the whole assertion.
         $this->assertEquals(['user@example.com'], $message->getAttributeByName('email')?->values);
-        $this->assertFalse($message->getAttributeByName('email')?->encrypted);
+        $this->assertTrue($message->getAttributeByName('email')?->encrypted);
         $this->assertEquals(['admin'], $message->getAttributeByName('roles')?->values);
         $this->assertTrue($message->getAttributeByName('roles')?->encrypted);
     }
@@ -54,12 +52,13 @@ class ServiceProviderWrapperTest extends TestCase
         $this->expectException(SamlException::class);
         $this->expectExceptionMessage('No encryption certificate configured to decrypt assertion');
 
-        $sp = $this->makeSpWithEncryption();
         $context = new ContextList(new Attribute(name: 'roles', values: ['admin'], encrypted: true));
-        $response = $this->makeIdpWrapper()->sendAuthnResponse($sp, $context);
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse($this->makeSpWithEncryption(), $context);
 
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
-        $this->makeSpWrapper()->handleAuthnResponse($this->makeGetRequest('/acs', $params));
+        $this->makeSpWrapper()->handleAuthnResponse(
+            $this->makeGetRequest('/acs', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning())),
+        );
     }
 
     #[Test]
@@ -128,12 +127,18 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_authn_response(): void
     {
-        $request = $this->makePostRequest('/acs', ['SAMLResponse' => $this->fixture('authn_response', deflate: false)]);
-
-        $message = $this->makeSpWrapper()->handleAuthnResponse($request);
+        $message = $this->roundTripAuthnResponse(
+            $this->makeSp(),
+            new ContextList(
+                new Attribute(name: 'email', values: ['user@example.com']),
+                new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'),
+                new InResponseTo('REQUEST-ID'),
+            ),
+            new ContextList(new InResponseTo('REQUEST-ID')),
+        );
 
         $this->assertInstanceOf(AuthnResponse::class, $message);
-        $this->assertEquals('RESPONSE-ID', $message->id);
+        $this->assertNotEmpty($message->id);
         $this->assertEquals('https://idp.localhost', $message->issuer);
         $this->assertEquals(['user@example.com'], $message->getAttributeByName('email')?->values);
         $this->assertNull($message->getAttributeByName('nonexistent'));
@@ -141,16 +146,17 @@ class ServiceProviderWrapperTest extends TestCase
         $this->assertEquals('user@example.com', $message->nameId?->value);
         $this->assertEquals('urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $message->nameId?->format);
         $this->assertEquals('REQUEST-ID', $message->inResponseTo);
-        $this->assertNull($message->sessionIndex);
+        $this->assertNotNull($message->sessionIndex);
         $this->assertTrue($message->isSuccess());
     }
 
     #[Test]
     public function can_handle_authn_response_with_multi_value_attributes(): void
     {
-        $request = $this->makePostRequest('/acs', ['SAMLResponse' => $this->fixture('authn_response_multi_values', deflate: false)]);
-
-        $message = $this->makeSpWrapper()->handleAuthnResponse($request);
+        $message = $this->roundTripAuthnResponse($this->makeSp(), new ContextList(
+            new Attribute(name: 'email', values: ['user@example.com']),
+            new Attribute(name: 'roles', values: ['admin', 'editor', 'viewer']),
+        ));
 
         $this->assertEquals(['user@example.com'], $message->getAttributeByName('email')?->values);
         $this->assertEquals(['admin', 'editor', 'viewer'], $message->getAttributeByName('roles')?->values);
@@ -159,9 +165,7 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_authn_response_with_session_index(): void
     {
-        $request = $this->makePostRequest('/acs', ['SAMLResponse' => $this->fixture('authn_response_with_session_index', deflate: false)]);
-
-        $message = $this->makeSpWrapper()->handleAuthnResponse($request);
+        $message = $this->roundTripAuthnResponse($this->makeSp(), new ContextList(new SessionIndex('SESSION-INDEX-ID')));
 
         $this->assertEquals('SESSION-INDEX-ID', $message->sessionIndex);
     }
@@ -242,9 +246,16 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_logout_request(): void
     {
-        $request = $this->makeGetRequest('/slo', ['SAMLRequest' => $this->fixture('logout_request')]);
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendLogoutRequest($this->makeSp(), new ContextList(
+            new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'),
+            new SessionIndex('SESSION-INDEX-ID'),
+            new RequestId('LOGOUT-REQUEST-ID'),
+        ));
 
-        $message = $this->makeSpWrapper()->handleLogoutRequest($request);
+        $message = $this->makeSpWrapper()->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning())),
+        );
 
         $this->assertInstanceOf(LogoutRequest::class, $message);
         $this->assertEquals('LOGOUT-REQUEST-ID', $message->id);
@@ -257,13 +268,15 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function can_send_logout_request_with_name_id_format(): void
     {
-        $response = $this->makeSpWrapper()->sendLogoutRequest(
+        $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutRequest(
             $this->makeIdp(),
             new ContextList(new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent')),
         );
-        parse_str((string) parse_url($response->getHeaderLine('Location'), PHP_URL_QUERY), $params);
 
-        $message = $this->makeIdpWrapper()->handleLogoutRequest($this->makeGetRequest('/slo', $params));
+        $message = $this->makeIdpWrapper()->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeSpWithSigning())),
+        );
 
         $this->assertEquals('user@example.com', $message->nameId?->value);
         $this->assertEquals('urn:oasis:names:tc:SAML:2.0:nameid-format:persistent', $message->nameId?->format);
@@ -272,12 +285,18 @@ class ServiceProviderWrapperTest extends TestCase
     #[Test]
     public function can_handle_logout_response(): void
     {
-        $request = $this->makeGetRequest('/slo', ['SAMLResponse' => $this->fixture('logout_response')]);
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendLogoutResponse(
+            $this->makeSp(),
+            new ContextList(new InResponseTo('LOGOUT-REQUEST-ID')),
+        );
 
-        $message = $this->makeSpWrapper()->handleLogoutResponse($request);
+        $message = $this->makeSpWrapper()->handleLogoutResponse(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning()), new InResponseTo('LOGOUT-REQUEST-ID')),
+        );
 
         $this->assertInstanceOf(LogoutResponse::class, $message);
-        $this->assertEquals('LOGOUT-RESPONSE-ID', $message->id);
+        $this->assertNotEmpty($message->id);
         $this->assertEquals('https://idp.localhost', $message->issuer);
     }
 
