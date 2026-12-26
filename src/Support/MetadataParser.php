@@ -58,8 +58,9 @@ final class MetadataParser
         }
 
         $sloService = $idpDescriptor->getFirstSingleLogoutService();
-        if (!$sloService?->getLocation() || !$sloService->getBinding()) {
-            throw new SamlException('No SLO service found in IdP metadata');
+        $slo = null;
+        if ($sloService !== null && !empty($sloService->getLocation()) && !empty($sloService->getBinding())) {
+            $slo = new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding()));
         }
 
         $signing = null;
@@ -73,7 +74,7 @@ final class MetadataParser
         return new Idp(
             entityId: $entityDescriptor->getEntityID(),
             sso: new Endpoint($ssoService->getLocation(), BindingType::fromUrn($ssoService->getBinding())),
-            slo: new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding())),
+            slo: $slo,
             signing: $signing,
             nameIdFormats: $idpDescriptor->getAllNameIDFormats() ?? [],
         );
@@ -87,8 +88,9 @@ final class MetadataParser
         }
 
         $sloService = $spDescriptor->getFirstSingleLogoutService();
-        if (!$sloService?->getLocation() || !$sloService->getBinding()) {
-            throw new SamlException('No SLO service found in SP metadata');
+        $slo = null;
+        if ($sloService !== null && !empty($sloService->getLocation()) && !empty($sloService->getBinding())) {
+            $slo = new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding()));
         }
 
         $signing = null;
@@ -105,7 +107,7 @@ final class MetadataParser
         return new Sp(
             entityId: $entityDescriptor->getEntityID(),
             acs: new Endpoint($acsService->getLocation(), BindingType::fromUrn($acsService->getBinding())),
-            slo: new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding())),
+            slo: $slo,
             signing: $signing,
             encryption: $encryption,
             nameIdFormats: $spDescriptor->getAllNameIDFormats() ?? [],

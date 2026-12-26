@@ -75,6 +75,18 @@ class ServiceProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function can_generate_metadata_without_slo(): void
+    {
+        $xml = $this->makeSpWrapper($this->makeSpWithoutSlo())->generateMetadata();
+
+        $this->assertStringContainsString('EntityDescriptor', $xml);
+        $this->assertStringContainsString('https://sp.localhost', $xml);
+        $this->assertStringContainsString('SPSSODescriptor', $xml);
+        $this->assertStringContainsString('AssertionConsumerService', $xml);
+        $this->assertStringNotContainsString('SingleLogoutService', $xml);
+    }
+
+    #[Test]
     public function generate_metadata_includes_key_descriptor_when_signing_configured(): void
     {
         $xml = $this->makeSpWrapper($this->makeSpWithSigning())->generateMetadata();
@@ -225,6 +237,15 @@ class ServiceProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function send_logout_request_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Recipient is not configured for SLO');
+
+        $this->makeSpWrapper()->sendLogoutRequest($this->makeIdpWithoutSlo());
+    }
+
+    #[Test]
     public function send_logout_request_includes_relay_state(): void
     {
         $response = $this->makeSpWrapper()->sendLogoutRequest(
@@ -242,6 +263,15 @@ class ServiceProviderWrapperTest extends TestCase
 
         $this->assertEquals(302, $response->getStatusCode());
         $this->assertStringContainsString('https://idp.localhost/slo', $response->getHeaderLine('Location'));
+    }
+
+    #[Test]
+    public function send_logout_response_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Recipient is not configured for SLO');
+
+        $this->makeSpWrapper()->sendLogoutResponse($this->makeIdpWithoutSlo());
     }
 
     #[Test]
@@ -438,12 +468,40 @@ class ServiceProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function handle_logout_request_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('SP is not configured for SLO');
+
+        $response = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendLogoutRequest($this->makeSp(), new ContextList(
+            new NameId('user@example.com', 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent'),
+            new SessionIndex('SESSION-INDEX-ID'),
+            new RequestId('LOGOUT-REQUEST-ID'),
+        ));
+
+        $this->makeSpWrapper($this->makeSpWithoutSlo())->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeIdpWithSigning())),
+        );
+    }
+
+    #[Test]
     public function handle_logout_response_throws_on_wrong_message_type(): void
     {
         $this->expectException(SamlException::class);
 
         $request = $this->makeGetRequest('/slo', ['SAMLRequest' => $this->fixture('authn_request')]);
         $this->makeSpWrapper()->handleLogoutResponse($request);
+    }
+
+    #[Test]
+    public function handle_logout_response_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('SP is not configured for SLO');
+
+        $request = $this->makeGetRequest('/slo', ['SAMLRequest' => $this->fixture('authn_request')]);
+        $this->makeSpWrapper($this->makeSpWithoutSlo())->handleLogoutResponse($request);
     }
 
     #[Test]

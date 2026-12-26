@@ -10,7 +10,7 @@ readonly class Idp extends Entity
     public function __construct(
         string $entityId,
         public Endpoint $sso,
-        Endpoint $slo,
+        ?Endpoint $slo,
         ?Certificate $signing = null,
         array $nameIdFormats = [],
     ) {
