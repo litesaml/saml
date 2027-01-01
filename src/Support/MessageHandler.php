@@ -65,6 +65,10 @@ final class MessageHandler
             throw new SamlException('Message not found');
         }
 
+        if (!$message->getID()) {
+            throw new SamlException('Message has no ID');
+        }
+
         return $message;
     }
 

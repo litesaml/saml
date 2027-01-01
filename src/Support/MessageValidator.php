@@ -18,6 +18,7 @@ use Litesaml\Models\Messages\Context\AllowUnsolicited;
 use Litesaml\Models\Messages\Context\ClockSkew;
 use Litesaml\Models\Messages\Context\ContextList;
 use Litesaml\Models\Messages\Context\InResponseTo;
+use Litesaml\Models\Messages\Context\NameId;
 use Litesaml\Models\Messages\Context\ReplayStore;
 use Litesaml\Models\Messages\Context\Validate;
 
@@ -119,6 +120,21 @@ final class MessageValidator
                 throw new SamlException('LogoutRequest has expired');
             }
         }
+    }
+
+    /**
+     * A LogoutRequest may identify the subject with an EncryptedID or a BaseID, which are not supported.
+     */
+    public function requireNameId(LogoutRequest $request): NameId
+    {
+        $nameId = $request->getNameID();
+        $value = $nameId?->getValue();
+
+        if ($nameId === null || $value === null || $value === '') {
+            throw new SamlException('LogoutRequest has no NameID (EncryptedID and BaseID are not supported)');
+        }
+
+        return new NameId($value, $nameId->getFormat());
     }
 
     /**

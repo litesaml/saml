@@ -277,7 +277,7 @@ class IdentityProviderWrapper
         return new LogoutRequest(
             id: $message->getID(),
             issuer: (string) $message->getIssuer()?->getValue(),
-            nameId: new NameId($message->getNameID()->getValue(), $message->getNameID()->getFormat()),
+            nameId: $this->validator->requireNameId($message),
             sessionIndex: $message->getSessionIndex(),
             relayState: $message->getRelayState(),
         );
