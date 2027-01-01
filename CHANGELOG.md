@@ -4,6 +4,16 @@
 All notable changes to this project will be documented in this file.
 <!--- END HEADER -->
 
+## 6.1.0 (2027-01-01)
+
+### Features
+
+* SLO is optional: `slo` can be omitted from `Idp` and `Sp`, and metadata without an SLO endpoint is accepted; `$slo` is now nullable, and the logout methods throw a `SamlException` when it is not configured ([#24](https://github.com/litesaml/saml/pull/24))
+
+### Bug Fixes
+
+* Skip SLO endpoints with an unsupported binding (e.g. SOAP) when parsing metadata, instead of failing ([#24](https://github.com/litesaml/saml/pull/24))
+
 ## 6.0.0 (2026-12-13)
 
 ### Breaking Changes
