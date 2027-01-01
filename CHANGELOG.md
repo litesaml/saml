@@ -4,6 +4,18 @@
 All notable changes to this project will be documented in this file.
 <!--- END HEADER -->
 
+## 6.2.0 (2027-01-01)
+
+### Features
+
+* Verify metadata signatures, support key rollover and expose validity ([#27](https://github.com/litesaml/saml/pull/27))
+
+### Bug Fixes
+
+* Support passphrase-protected private keys ([#28](https://github.com/litesaml/saml/pull/28))
+* Require lightsaml 6.3.1 (GHSA-qc8x-xvmf-gxq5) ([#29](https://github.com/litesaml/saml/pull/29))
+* Reject messages without an ID or a NameID ([#30](https://github.com/litesaml/saml/pull/30))
+
 ## 6.1.0 (2027-01-01)
 
 ### Features
