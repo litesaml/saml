@@ -24,6 +24,7 @@ use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\Models\Messages\LogoutRequest;
 use Litesaml\Models\Messages\LogoutResponse;
 use Litesaml\Support\MetadataParser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 
 class ServiceProviderWrapperTest extends TestCase
@@ -49,6 +50,55 @@ class ServiceProviderWrapperTest extends TestCase
         $this->assertTrue($message->getAttributeByName('email')?->encrypted);
         $this->assertEquals(['admin'], $message->getAttributeByName('roles')?->values);
         $this->assertTrue($message->getAttributeByName('roles')?->encrypted);
+    }
+
+    #[Test]
+    #[DataProvider('protectedKeyFormats')]
+    public function handle_authn_response_decrypts_with_a_passphrase_protected_key(string $format, string $header): void
+    {
+        $sp = $this->makeSpWithProtectedEncryptionKey($format);
+        $this->assertStringStartsWith($header, (string) $sp->encryption?->privateKey?->value);
+
+        $message = $this->roundTripAuthnResponse($sp, new ContextList(new Attribute(name: 'roles', values: ['admin'], encrypted: true)));
+
+        $this->assertEquals(['admin'], $message->getAttributeByName('roles')?->values);
+    }
+
+    #[Test]
+    public function handle_authn_response_throws_when_the_passphrase_is_wrong(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Failed to decrypt assertion');
+
+        $this->roundTripAuthnResponse(
+            $this->makeSpWithProtectedEncryptionKey('PKCS8', 'wrong'),
+            new ContextList(new Attribute(name: 'roles', values: ['admin'], encrypted: true)),
+        );
+    }
+
+    #[Test]
+    #[DataProvider('protectedKeyFormats')]
+    public function signs_with_a_passphrase_protected_key(string $format): void
+    {
+        $sp = new Sp(
+            entityId: 'https://sp.localhost',
+            acs: new Endpoint('https://sp.localhost/acs', BindingType::POST),
+            signing: $this->makeProtectedCertificate($format),
+        );
+
+        $response = $this->makeSpWrapper($sp)->sendAuthnRequest($this->makeIdp());
+        $request = $this->makeIdpWrapper()->handleAuthnRequest($this->makeGetRequest('/sso', $this->redirectParams($response)), new ContextList(new Validate($sp)));
+
+        $this->assertEquals('https://sp.localhost', $request->issuer);
+    }
+
+    private function makeSpWithProtectedEncryptionKey(string $format, string $passphrase = 's3cret'): Sp
+    {
+        return new Sp(
+            entityId: 'https://sp.localhost',
+            acs: new Endpoint('https://sp.localhost/acs', BindingType::REDIRECT),
+            encryption: $this->makeProtectedCertificate($format, $passphrase),
+        );
     }
 
     #[Test]
