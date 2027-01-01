@@ -295,6 +295,17 @@ class AuthnResponseValidationTest extends TestCase
     }
 
     #[Test]
+    public function accepts_assertions_signed_with_the_second_certificate_of_the_issuer(): void
+    {
+        $message = $this->handle(
+            $this->response(signResponse: false, signAssertions: true),
+            new ContextList(new Validate($this->makeIdpWithKeyRollover()), new AllowUnsolicited()),
+        );
+
+        $this->assertTrue($message->isSuccess());
+    }
+
+    #[Test]
     public function rejects_a_successful_response_without_assertion(): void
     {
         $this->expectException(SamlException::class);

@@ -2,8 +2,6 @@
 
 namespace Litesaml\Support;
 
-use DOMElement;
-use Exception;
 use LightSaml\Binding\BindingFactory;
 use LightSaml\Context\Profile\MessageContext;
 use LightSaml\Credential\KeyHelper;
@@ -71,38 +69,28 @@ final class MessageHandler
     }
 
     /**
-     * Validates the signature of a received message against the issuer's signing certificate.
+     * Validates the signature of a received message against the issuer's signing certificates.
      *
      * Operates on the live LightSAML message so both bindings are covered: the detached
      * SignatureStringReader (HTTP-Redirect) and the enveloped SignatureXmlReader (HTTP-POST).
      * Delegating to the reader's own validate() is essential for POST — it runs LightSAML's XML
      * Signature Wrapping defense, which a flattened value/algorithm/data representation cannot express.
+     * This wrapper signs and validates whole protocol messages here, so the signature must cover the
+     * document's root element, the node the message was deserialized from.
      */
     public function validateSignature(SamlMessage $message, Entity $issuer): bool
     {
-        if (!$issuer->signing) {
-            return false;
-        }
-
         $signatureReader = $message->getSignature();
 
         if (!$signatureReader instanceof AbstractSignatureReader) {
             return false;
         }
 
-        try {
-            $key = KeyHelper::createPublicKey(
-                (new X509Certificate())->loadPem($issuer->signing->publicKey->toPem())
-            );
-
-            if (!$signatureReader->validate($key)) {
-                return false;
-            }
-        } catch (Exception) {
+        if (!SignatureVerifier::verify($signatureReader, $issuer->signingCertificates())) {
             return false;
         }
 
-        if ($signatureReader instanceof SignatureXmlReader && !$this->signatureCoversDocumentRoot($signatureReader)) {
+        if ($signatureReader instanceof SignatureXmlReader && !SignatureVerifier::coversDocumentRoot($signatureReader)) {
             return false;
         }
 
@@ -111,51 +99,17 @@ final class MessageHandler
 
     /**
      * Validates the signature carried by an assertion (enveloped in the assertion element) against
-     * the issuer's signing certificate. lightsaml's SignatureXmlReader enforces that the signature
+     * the issuer's signing certificates. lightsaml's SignatureXmlReader enforces that the signature
      * has a single Reference to the enclosing element, so a valid signature covers this assertion.
      */
     public function validateAssertionSignature(Assertion $assertion, Entity $issuer): bool
     {
         $signatureReader = $assertion->getSignature();
 
-        if (!$issuer->signing || !$signatureReader instanceof SignatureXmlReader) {
+        if (!$signatureReader instanceof SignatureXmlReader) {
             return false;
         }
 
-        try {
-            $key = KeyHelper::createPublicKey(
-                (new X509Certificate())->loadPem($issuer->signing->publicKey->toPem())
-            );
-
-            return $signatureReader->validate($key);
-        } catch (Exception) {
-            return false;
-        }
-    }
-
-    /**
-     * xmlseclibs resolves a Reference URI by searching the whole document for a matching ID
-     * attribute, regardless of nesting. A cryptographically valid signature can therefore cover a
-     * genuine copy buried elsewhere in the document while this wrapper builds the message from a
-     * forged root element (XML Signature Wrapping). This wrapper only ever signs and validates
-     * whole protocol messages (never an embedded Assertion), so requiring the signature to cover
-     * the document's root element - the node the message was actually deserialized from - is a
-     * safe invariant here.
-     */
-    private function signatureCoversDocumentRoot(SignatureXmlReader $signatureReader): bool
-    {
-        $documentElement = $signatureReader->getSignature()->sigNode->ownerDocument?->documentElement;
-
-        if (!$documentElement instanceof DOMElement) {
-            return false;
-        }
-
-        foreach ($signatureReader->getSignature()->getValidatedNodes() as $node) {
-            if ($node instanceof DOMElement && $node->isSameNode($documentElement)) {
-                return true;
-            }
-        }
-
-        return false;
+        return SignatureVerifier::verify($signatureReader, $issuer->signingCertificates());
     }
 }

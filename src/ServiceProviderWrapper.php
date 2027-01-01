@@ -62,8 +62,8 @@ class ServiceProviderWrapper
     {
         $spSsoDescriptor = new SpSsoDescriptor();
 
-        if ($this->sp->signing) {
-            $cert = (new X509Certificate())->loadPem($this->sp->signing->publicKey->toPem());
+        foreach ($this->sp->signingCertificates() as $certificate) {
+            $cert = (new X509Certificate())->loadPem($certificate->publicKey->toPem());
             $spSsoDescriptor->addKeyDescriptor(new KeyDescriptor(KeyDescriptor::USE_SIGNING, $cert));
         }
 

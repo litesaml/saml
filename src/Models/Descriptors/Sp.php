@@ -2,10 +2,14 @@
 
 namespace Litesaml\Models\Descriptors;
 
+use DateInterval;
+use DateTimeImmutable;
+
 readonly class Sp extends Entity
 {
     /**
-     * @param string[] $nameIdFormats
+     * @param string[]      $nameIdFormats
+     * @param Certificate[] $additionalSigning
      */
     public function __construct(
         string $entityId,
@@ -14,7 +18,10 @@ readonly class Sp extends Entity
         ?Certificate $signing = null,
         public ?Certificate $encryption = null,
         array $nameIdFormats = [],
+        array $additionalSigning = [],
+        ?DateTimeImmutable $validUntil = null,
+        ?DateInterval $cacheDuration = null,
     ) {
-        parent::__construct($entityId, $slo, $signing, $nameIdFormats);
+        parent::__construct($entityId, $slo, $signing, $nameIdFormats, $additionalSigning, $validUntil, $cacheDuration);
     }
 }

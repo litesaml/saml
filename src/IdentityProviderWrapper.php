@@ -67,8 +67,8 @@ class IdentityProviderWrapper
     {
         $idpSsoDescriptor = new IdpSsoDescriptor();
 
-        if ($this->idp->signing) {
-            $cert = (new X509Certificate())->loadPem($this->idp->signing->publicKey->toPem());
+        foreach ($this->idp->signingCertificates() as $certificate) {
+            $cert = (new X509Certificate())->loadPem($certificate->publicKey->toPem());
             $idpSsoDescriptor->addKeyDescriptor(new KeyDescriptor(KeyDescriptor::USE_SIGNING, $cert));
         }
 

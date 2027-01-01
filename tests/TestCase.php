@@ -143,6 +143,31 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         );
     }
 
+    /** A self-signed certificate unrelated to the signing fixture, with its private key. */
+    protected function makeOtherCertificate(): Certificate
+    {
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        $csr = openssl_csr_new(['commonName' => 'other.localhost'], $key);
+        openssl_x509_export(openssl_csr_sign($csr, null, $key, 1), $certificatePem);
+        openssl_pkey_export($key, $keyPem);
+
+        return new Certificate(new PublicKey($certificatePem), new PrivateKey($keyPem));
+    }
+
+    /** An IdP in the middle of a key rollover: it signs with the fixture key, listed second. */
+    protected function makeIdpWithKeyRollover(): Idp
+    {
+        $idp = $this->makeIdpWithSigning();
+
+        return new Idp(
+            entityId: $idp->entityId,
+            sso: $idp->sso,
+            slo: $idp->slo,
+            signing: $this->makeOtherCertificate(),
+            additionalSigning: [$idp->signing],
+        );
+    }
+
     /** @param string[] $nameIdFormats */
     protected function makeIdpWithNameIdFormats(array $nameIdFormats): Idp
     {
