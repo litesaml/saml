@@ -31,6 +31,16 @@ class IdentityProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function can_generate_metadata_without_slo(): void
+    {
+        $xml = $this->makeIdpWrapper($this->makeIdpWithoutSlo())->generateMetadata();
+
+        $this->assertStringContainsString('IDPSSODescriptor', $xml);
+        $this->assertStringContainsString('SingleSignOnService', $xml);
+        $this->assertStringNotContainsString('SingleLogoutService', $xml);
+    }
+
+    #[Test]
     public function generate_metadata_includes_key_descriptor_when_signing_configured(): void
     {
         $xml = $this->makeIdpWrapper($this->makeIdpWithSigning())->generateMetadata();
@@ -125,12 +135,30 @@ class IdentityProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function send_logout_request_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Recipient is not configured for SLO');
+
+        $this->makeIdpWrapper()->sendLogoutRequest($this->makeSpWithoutSlo());
+    }
+
+    #[Test]
     public function can_send_logout_response(): void
     {
         $response = $this->makeIdpWrapper()->sendLogoutResponse($this->makeSp());
 
         $this->assertEquals(302, $response->getStatusCode());
         $this->assertStringContainsString('https://sp.localhost/slo', $response->getHeaderLine('Location'));
+    }
+
+    #[Test]
+    public function send_logout_response_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Recipient is not configured for SLO');
+
+        $this->makeIdpWrapper()->sendLogoutResponse($this->makeSpWithoutSlo());
     }
 
     #[Test]
@@ -264,6 +292,19 @@ class IdentityProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function handle_logout_request_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('IdP is not configured for SLO');
+
+        $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutRequest($this->makeIdp(), new ContextList(new NameId('user@example.com')));
+        $this->makeIdpWrapper($this->makeIdpWithoutSlo())->handleLogoutRequest(
+            $this->makeGetRequest('/slo', $this->redirectParams($response)),
+            new ContextList(new Validate($this->makeSp())),
+        );
+    }
+
+    #[Test]
     public function handle_logout_request_validates_signature_when_requested(): void
     {
         $spWithSigning = $this->makeSpWrapper($this->makeSpWithSigning());
@@ -285,6 +326,16 @@ class IdentityProviderWrapperTest extends TestCase
 
         $request = $this->makeGetRequest('/slo', ['SAMLResponse' => $this->fixture('logout_response')]);
         $this->makeIdpWrapper()->handleLogoutResponse($request, new ContextList(new Validate($this->makeIdp())));
+    }
+
+    #[Test]
+    public function handle_logout_response_throws_when_slo_is_not_configured(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('IdP is not configured for SLO');
+
+        $request = $this->makeGetRequest('/slo', ['SAMLResponse' => $this->fixture('logout_response')]);
+        $this->makeIdpWrapper($this->makeIdpWithoutSlo())->handleLogoutResponse($request, new ContextList(new Validate($this->makeIdp())));
     }
 
     #[Test]

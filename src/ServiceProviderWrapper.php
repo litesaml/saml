@@ -78,11 +78,13 @@ class ServiceProviderWrapper
                 ->setLocation($this->sp->acs->location)
         );
 
-        $spSsoDescriptor->addSingleLogoutService(
-            (new SingleLogoutService())
-                ->setBinding($this->sp->slo->getBinding())
-                ->setLocation($this->sp->slo->location)
-        );
+        if ($this->sp->slo !== null) {
+            $spSsoDescriptor->addSingleLogoutService(
+                (new SingleLogoutService())
+                    ->setBinding($this->sp->slo->getBinding())
+                    ->setLocation($this->sp->slo->location)
+            );
+        }
 
         foreach ($this->sp->nameIdFormats as $nameIdFormat) {
             $spSsoDescriptor->addNameIDFormat($nameIdFormat);
@@ -223,6 +225,10 @@ class ServiceProviderWrapper
 
     public function sendLogoutRequest(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
+        if ($recipient->slo === null) {
+            throw new SamlException('Recipient is not configured for SLO');
+        }
+
         $nameId = $context->required(NameId::class, 'A NameId is required to send a LogoutRequest');
         $relayState = $context->first(RelayState::class)?->value;
         $sessionIndex = $context->first(SessionIndex::class)?->value;
@@ -241,6 +247,10 @@ class ServiceProviderWrapper
 
     public function sendLogoutResponse(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
+        if ($recipient->slo === null) {
+            throw new SamlException('Recipient is not configured for SLO');
+        }
+
         $logoutResponse = (new LightSamlLogoutResponse())
             ->setStatus(new LightSamlStatus(new StatusCode(SamlConstants::STATUS_SUCCESS)))
             ->setID(Helper::generateID())
@@ -258,6 +268,10 @@ class ServiceProviderWrapper
 
     public function handleLogoutRequest(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutRequest
     {
+        if ($this->sp->slo === null) {
+            throw new SamlException('SP is not configured for SLO');
+        }
+
         $message = $this->messageHandler->unpack($request);
 
         if (!$message instanceof LightSamlLogoutRequest) {
@@ -277,6 +291,10 @@ class ServiceProviderWrapper
 
     public function handleLogoutResponse(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutResponse
     {
+        if ($this->sp->slo === null) {
+            throw new SamlException('SP is not configured for SLO');
+        }
+
         $message = $this->messageHandler->unpack($request);
 
         if (!$message instanceof LightSamlLogoutResponse) {

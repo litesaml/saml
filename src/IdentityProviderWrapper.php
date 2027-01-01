@@ -78,11 +78,13 @@ class IdentityProviderWrapper
                 ->setLocation($this->idp->sso->location)
         );
 
-        $idpSsoDescriptor->addSingleLogoutService(
-            (new SingleLogoutService())
-                ->setBinding($this->idp->slo->getBinding())
-                ->setLocation($this->idp->slo->location)
-        );
+        if ($this->idp->slo !== null) {
+            $idpSsoDescriptor->addSingleLogoutService(
+                (new SingleLogoutService())
+                    ->setBinding($this->idp->slo->getBinding())
+                    ->setLocation($this->idp->slo->location)
+            );
+        }
 
         foreach ($this->idp->nameIdFormats as $nameIdFormat) {
             $idpSsoDescriptor->addNameIDFormat($nameIdFormat);
@@ -217,6 +219,10 @@ class IdentityProviderWrapper
 
     public function sendLogoutRequest(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
+        if ($recipient->slo === null) {
+            throw new SamlException('Recipient is not configured for SLO');
+        }
+
         $nameId = $context->required(NameId::class, 'A NameId is required to send a LogoutRequest');
         $relayState = $context->first(RelayState::class)?->value;
         $sessionIndex = $context->first(SessionIndex::class)?->value;
@@ -235,6 +241,10 @@ class IdentityProviderWrapper
 
     public function sendLogoutResponse(Entity $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
+        if ($recipient->slo === null) {
+            throw new SamlException('Recipient is not configured for SLO');
+        }
+
         $logoutResponse = (new LightSamlLogoutResponse())
             ->setStatus(new Status(new StatusCode(SamlConstants::STATUS_SUCCESS)))
             ->setID(Helper::generateID())
@@ -252,6 +262,10 @@ class IdentityProviderWrapper
 
     public function handleLogoutRequest(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutRequest
     {
+        if ($this->idp->slo === null) {
+            throw new SamlException('IdP is not configured for SLO');
+        }
+
         $message = $this->messageHandler->unpack($request);
 
         if (!$message instanceof LightSamlLogoutRequest) {
@@ -271,6 +285,10 @@ class IdentityProviderWrapper
 
     public function handleLogoutResponse(ServerRequestInterface $request, ContextList $context = new ContextList()): LogoutResponse
     {
+        if ($this->idp->slo === null) {
+            throw new SamlException('IdP is not configured for SLO');
+        }
+
         $message = $this->messageHandler->unpack($request);
 
         if (!$message instanceof LightSamlLogoutResponse) {

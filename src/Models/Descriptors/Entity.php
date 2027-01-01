@@ -9,7 +9,7 @@ abstract readonly class Entity
      */
     public function __construct(
         public string $entityId,
-        public Endpoint $slo,
+        public ?Endpoint $slo = null,
         public ?Certificate $signing = null,
         public array $nameIdFormats = [],
     ) {

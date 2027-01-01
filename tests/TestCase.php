@@ -89,6 +89,14 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         );
     }
 
+    protected function makeSpWithoutSlo(): Sp
+    {
+        return new Sp(
+            entityId: 'https://sp.localhost',
+            acs: new Endpoint('https://sp.localhost/acs', BindingType::REDIRECT),
+        );
+    }
+
     protected function makeIdp(): Idp
     {
         return new Idp(
@@ -143,6 +151,14 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
             sso: new Endpoint('https://idp.localhost/sso', BindingType::REDIRECT),
             slo: new Endpoint('https://idp.localhost/slo', BindingType::REDIRECT),
             nameIdFormats: $nameIdFormats,
+        );
+    }
+
+    protected function makeIdpWithoutSlo(): Idp
+    {
+        return new Idp(
+            entityId: 'https://idp.localhost',
+            sso: new Endpoint('https://idp.localhost/sso', BindingType::REDIRECT),
         );
     }
 
