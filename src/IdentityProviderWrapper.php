@@ -36,6 +36,7 @@ use Litesaml\Models\Descriptors\Entity;
 use Litesaml\Models\Descriptors\Idp;
 use Litesaml\Models\Descriptors\Sp;
 use Litesaml\Models\Messages\AuthnRequest;
+use Litesaml\Models\Messages\Context\AssertionEncryption;
 use Litesaml\Models\Messages\Context\AssertionLifetime;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ContextList;
@@ -105,7 +106,7 @@ class IdentityProviderWrapper
      * an AuthnStatement. The whole assertion is encrypted when any attribute is marked encrypted.
      *
      * Context: InResponseTo (the ID of the AuthnRequest you answer, see AuthnRequest::$id), NameId,
-     * Attribute, SessionIndex, AssertionLifetime.
+     * Attribute, SessionIndex, AssertionLifetime, AssertionEncryption.
      */
     public function sendAuthnResponse(Sp $recipient, ContextList $context = new ContextList()): ResponseInterface
     {
@@ -189,9 +190,9 @@ class IdentityProviderWrapper
             $encKey = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, ['type' => 'public']);
             $encKey->loadKey($recipient->encryption->publicKey->toPem(), false, true);
 
-            // AES-128-CBC data encryption, RSA-OAEP key transport. RSA-1.5 key transport is
-            // refused by xmlseclibs 4 on the decrypting side, so never emit it.
-            $writer = new EncryptedAssertionWriter(XMLSecurityKey::AES128_CBC, XMLSecurityKey::RSA_OAEP_MGF1P);
+            // RSA-OAEP key transport: RSA-1.5 is refused by xmlseclibs on the decrypting side, so never emit it.
+            $algorithm = $context->first(AssertionEncryption::class)->algorithm ?? AssertionEncryption::DEFAULT;
+            $writer = new EncryptedAssertionWriter($algorithm->value, XMLSecurityKey::RSA_OAEP_MGF1P);
             $writer->encrypt($assertion, $encKey);
             $response->addEncryptedAssertion($writer);
         }

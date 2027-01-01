@@ -12,6 +12,7 @@ use Litesaml\Models\Descriptors\PublicKey;
 use Litesaml\Models\Descriptors\Sp;
 use Litesaml\Models\Messages\AuthnResponse;
 use Litesaml\Models\Messages\Context\AllowUnsolicited;
+use Litesaml\Models\Messages\Context\AssertionEncryption;
 use Litesaml\Models\Messages\Context\AssertionLifetime;
 use Litesaml\Models\Messages\Context\Attribute;
 use Litesaml\Models\Messages\Context\ClockSkew;
@@ -255,7 +256,7 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     private function contexts(ContextList $list): array
     {
         $result = [];
-        foreach ([Attribute::class, NameId::class, SessionIndex::class, AssertionLifetime::class, InResponseTo::class, ReplayStore::class, AllowUnsolicited::class, ClockSkew::class] as $class) {
+        foreach ([Attribute::class, NameId::class, SessionIndex::class, AssertionLifetime::class, AssertionEncryption::class, InResponseTo::class, ReplayStore::class, AllowUnsolicited::class, ClockSkew::class] as $class) {
             $result = [...$result, ...$list->all($class)];
         }
 
