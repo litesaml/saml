@@ -4,6 +4,12 @@
 All notable changes to this project will be documented in this file.
 <!--- END HEADER -->
 
+## 7.0.0 (2027-01-01)
+
+### Breaking Changes
+
+* Assertions are encrypted with AES-256-GCM instead of AES-128-CBC; pass `AssertionEncryption(EncryptionAlgorithm::AES128_CBC)` for a service provider that does not support GCM ([#21](https://github.com/litesaml/saml/issues/21))
+
 ## 6.2.0 (2027-01-01)
 
 ### Features
