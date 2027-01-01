@@ -31,6 +31,16 @@ class IdentityProviderWrapperTest extends TestCase
     }
 
     #[Test]
+    public function can_generate_metadata_without_slo(): void
+    {
+        $xml = $this->makeIdpWrapper($this->makeIdpWithoutSlo())->generateMetadata();
+
+        $this->assertStringContainsString('IDPSSODescriptor', $xml);
+        $this->assertStringContainsString('SingleSignOnService', $xml);
+        $this->assertStringNotContainsString('SingleLogoutService', $xml);
+    }
+
+    #[Test]
     public function generate_metadata_includes_key_descriptor_when_signing_configured(): void
     {
         $xml = $this->makeIdpWrapper($this->makeIdpWithSigning())->generateMetadata();
@@ -287,7 +297,6 @@ class IdentityProviderWrapperTest extends TestCase
         $this->expectException(SamlException::class);
         $this->expectExceptionMessage('IdP is not configured for SLO');
 
-        // Signed by the SP, validated against an entity with the same ID but no certificate.
         $response = $this->makeSpWrapper($this->makeSpWithSigning())->sendLogoutRequest($this->makeIdp(), new ContextList(new NameId('user@example.com')));
         $this->makeIdpWrapper($this->makeIdpWithoutSlo())->handleLogoutRequest(
             $this->makeGetRequest('/slo', $this->redirectParams($response)),

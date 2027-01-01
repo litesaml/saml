@@ -94,7 +94,6 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         return new Sp(
             entityId: 'https://sp.localhost',
             acs: new Endpoint('https://sp.localhost/acs', BindingType::REDIRECT),
-            slo: null
         );
     }
 
@@ -160,7 +159,6 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         return new Idp(
             entityId: 'https://idp.localhost',
             sso: new Endpoint('https://idp.localhost/sso', BindingType::REDIRECT),
-            slo: null
         );
     }
 

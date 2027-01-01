@@ -140,4 +140,67 @@ class MetadataParserTest extends TestCase
             . '</md:EntityDescriptor>'
         );
     }
+
+    #[Test]
+    public function parse_ignores_slo_service_with_unsupported_binding(): void
+    {
+        $slo = '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:SOAP" Location="https://x.localhost/soap"/>';
+
+        $this->assertNull(MetadataParser::parse($this->idpMetadataWithSlo($slo))->slo);
+        $this->assertNull(MetadataParser::parse($this->spMetadataWithSlo($slo))->slo);
+    }
+
+    #[Test]
+    public function parse_uses_first_slo_service_with_supported_binding(): void
+    {
+        $slo = '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:SOAP" Location="https://x.localhost/soap"/>'
+            . '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://x.localhost/slo"/>';
+
+        foreach ([$this->idpMetadataWithSlo($slo), $this->spMetadataWithSlo($slo)] as $xml) {
+            $entity = MetadataParser::parse($xml);
+
+            $this->assertEquals('https://x.localhost/slo', $entity->slo->location);
+            $this->assertEquals(BindingType::POST, $entity->slo->binding);
+        }
+    }
+
+    #[Test]
+    public function parse_throws_when_slo_service_has_no_location(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Invalid SLO service found in metadata');
+
+        MetadataParser::parse($this->idpMetadataWithSlo(
+            '<md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"/>'
+        ));
+    }
+
+    #[Test]
+    public function parse_throws_when_slo_service_has_no_binding(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Invalid SLO service found in metadata');
+
+        MetadataParser::parse($this->spMetadataWithSlo('<md:SingleLogoutService Location="https://x.localhost/slo"/>'));
+    }
+
+    private function idpMetadataWithSlo(string $slo): string
+    {
+        return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="x">'
+            . '<md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+            . $slo
+            . '<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://x.localhost/sso"/>'
+            . '</md:IDPSSODescriptor>'
+            . '</md:EntityDescriptor>';
+    }
+
+    private function spMetadataWithSlo(string $slo): string
+    {
+        return '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="x">'
+            . '<md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+            . $slo
+            . '<md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://x.localhost/acs" index="1"/>'
+            . '</md:SPSSODescriptor>'
+            . '</md:EntityDescriptor>';
+    }
 }

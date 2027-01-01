@@ -8,6 +8,8 @@ use LightSaml\Model\Metadata\EntityDescriptor;
 use LightSaml\Model\Metadata\IdpSsoDescriptor;
 use LightSaml\Model\Metadata\KeyDescriptor;
 use LightSaml\Model\Metadata\SpSsoDescriptor;
+use LightSaml\Model\Metadata\SSODescriptor;
+use LightSaml\SamlConstants;
 use Litesaml\Enums\BindingType;
 use Litesaml\Exceptions\SamlException;
 use Litesaml\Models\Descriptors\Certificate;
@@ -57,12 +59,6 @@ final class MetadataParser
             throw new SamlException('No SSO service found in IdP metadata');
         }
 
-        $sloService = $idpDescriptor->getFirstSingleLogoutService();
-        $slo = null;
-        if ($sloService !== null && !empty($sloService->getLocation()) && !empty($sloService->getBinding())) {
-            $slo = new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding()));
-        }
-
         $signing = null;
         foreach ($idpDescriptor->getAllKeyDescriptors() ?? [] as $keyDescriptor) {
             if ($keyDescriptor->getUse() === KeyDescriptor::USE_SIGNING && $keyDescriptor->getCertificate()) {
@@ -74,7 +70,7 @@ final class MetadataParser
         return new Idp(
             entityId: $entityDescriptor->getEntityID(),
             sso: new Endpoint($ssoService->getLocation(), BindingType::fromUrn($ssoService->getBinding())),
-            slo: $slo,
+            slo: self::parseSlo($idpDescriptor),
             signing: $signing,
             nameIdFormats: $idpDescriptor->getAllNameIDFormats() ?? [],
         );
@@ -85,12 +81,6 @@ final class MetadataParser
         $acsService = $spDescriptor->getFirstAssertionConsumerService();
         if (!$acsService?->getLocation() || !$acsService->getBinding()) {
             throw new SamlException('No ACS service found in SP metadata');
-        }
-
-        $sloService = $spDescriptor->getFirstSingleLogoutService();
-        $slo = null;
-        if ($sloService !== null && !empty($sloService->getLocation()) && !empty($sloService->getBinding())) {
-            $slo = new Endpoint($sloService->getLocation(), BindingType::fromUrn($sloService->getBinding()));
         }
 
         $signing = null;
@@ -107,10 +97,31 @@ final class MetadataParser
         return new Sp(
             entityId: $entityDescriptor->getEntityID(),
             acs: new Endpoint($acsService->getLocation(), BindingType::fromUrn($acsService->getBinding())),
-            slo: $slo,
+            slo: self::parseSlo($spDescriptor),
             signing: $signing,
             encryption: $encryption,
             nameIdFormats: $spDescriptor->getAllNameIDFormats() ?? [],
         );
+    }
+
+    /**
+     * SLO is optional: endpoints with a binding this library does not support (e.g. SOAP) are skipped.
+     */
+    private static function parseSlo(SSODescriptor $descriptor): ?Endpoint
+    {
+        foreach ($descriptor->getAllSingleLogoutServices() as $sloService) {
+            $location = $sloService->getLocation();
+            $binding = $sloService->getBinding();
+
+            if (!$location || !$binding) {
+                throw new SamlException('Invalid SLO service found in metadata');
+            }
+
+            if (in_array($binding, [SamlConstants::BINDING_SAML2_HTTP_REDIRECT, SamlConstants::BINDING_SAML2_HTTP_POST], true)) {
+                return new Endpoint($location, BindingType::fromUrn($binding));
+            }
+        }
+
+        return null;
     }
 }
