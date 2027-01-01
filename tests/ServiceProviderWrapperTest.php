@@ -3,8 +3,12 @@
 namespace Tests;
 
 use LightSaml\Binding\SamlPostResponse;
+use Litesaml\Enums\BindingType;
 use Litesaml\Enums\Status;
 use Litesaml\Exceptions\SamlException;
+use Litesaml\Models\Descriptors\Endpoint;
+use Litesaml\Models\Descriptors\Idp;
+use Litesaml\Models\Descriptors\Sp;
 use Litesaml\Models\Messages\AuthnRequest;
 use Litesaml\Models\Messages\AuthnResponse;
 use Litesaml\Models\Messages\Context\AllowUnsolicited;
@@ -371,6 +375,57 @@ class ServiceProviderWrapperTest extends TestCase
         $message = $this->makeSpWrapper($sp)->handleAuthnResponse($request, new ContextList(new Validate($this->makeIdpWithSigning()), new AllowUnsolicited()));
 
         $this->assertInstanceOf(AuthnResponse::class, $message);
+    }
+
+    #[Test]
+    public function accepts_a_message_signed_with_the_second_certificate_of_the_issuer(): void
+    {
+        $context = new ContextList(new Attribute(name: 'email', values: ['user@example.com']));
+        $idpWrapper = $this->makeIdpWrapper($this->makeIdpWithSigning());
+        $trust = new ContextList(new Validate($this->makeIdpWithKeyRollover()), new AllowUnsolicited());
+
+        $post = $idpWrapper->sendAuthnResponse($this->makeSpWithPostAcs(), $context);
+        $this->assertInstanceOf(SamlPostResponse::class, $post);
+        $message = $this->makeSpWrapper($this->makeSpWithPostAcs())->handleAuthnResponse($this->makePostRequest('/acs', $post->getData()), $trust);
+        $this->assertTrue($message->isSuccess());
+
+        $redirect = $idpWrapper->sendAuthnResponse($this->makeSp(), $context);
+        $message = $this->makeSpWrapper()->handleAuthnResponse($this->makeGetRequest('/acs', $this->redirectParams($redirect)), $trust);
+        $this->assertTrue($message->isSuccess());
+    }
+
+    #[Test]
+    public function rejects_a_message_signed_with_none_of_the_certificates_of_the_issuer(): void
+    {
+        $this->expectException(SamlException::class);
+        $this->expectExceptionMessage('Invalid signature');
+
+        $sp = $this->makeSpWithPostAcs();
+        $post = $this->makeIdpWrapper($this->makeIdpWithSigning())->sendAuthnResponse($sp, new ContextList(new Attribute(name: 'email', values: ['user@example.com'])));
+        $this->assertInstanceOf(SamlPostResponse::class, $post);
+
+        $idp = new Idp(
+            entityId: 'https://idp.localhost',
+            sso: new Endpoint('https://idp.localhost/sso', BindingType::REDIRECT),
+            signing: $this->makeOtherCertificate(),
+            additionalSigning: [$this->makeOtherCertificate()],
+        );
+        $this->makeSpWrapper($sp)->handleAuthnResponse($this->makePostRequest('/acs', $post->getData()), new ContextList(new Validate($idp), new AllowUnsolicited()));
+    }
+
+    #[Test]
+    public function generated_metadata_publishes_every_signing_certificate(): void
+    {
+        $xml = $this->makeIdpWrapper($this->makeIdpWithKeyRollover())->generateMetadata();
+        $this->assertSame(2, substr_count($xml, 'use="signing"'));
+
+        $sp = new Sp(
+            entityId: 'https://sp.localhost',
+            acs: new Endpoint('https://sp.localhost/acs', BindingType::POST),
+            signing: $this->makeOtherCertificate(),
+            additionalSigning: [$this->makeOtherCertificate()],
+        );
+        $this->assertSame(2, substr_count($this->makeSpWrapper($sp)->generateMetadata(), 'use="signing"'));
     }
 
     #[Test]
