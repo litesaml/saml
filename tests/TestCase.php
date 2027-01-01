@@ -25,6 +25,7 @@ use Litesaml\Models\Messages\Context\Validate;
 use Litesaml\ServiceProviderWrapper;
 use Litesaml\Support\MessageHandler;
 use Nyholm\Psr7\Factory\Psr17Factory;
+use phpseclib3\Crypt\PublicKeyLoader;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
@@ -128,6 +129,33 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
                 privateKey: new PrivateKey(file_get_contents(__DIR__ . '/fixtures/signing_key.pem')),
             ),
         );
+    }
+
+    /** The fixture private key, protected by the passphrase "s3cret". */
+    protected function makeProtectedKey(string $format): string
+    {
+        $key = PublicKeyLoader::loadPrivateKey((string) file_get_contents(__DIR__ . '/fixtures/signing_key.pem'));
+
+        return $key->withPassword('s3cret')->toString($format);
+    }
+
+    protected function makeProtectedCertificate(string $format, string $passphrase = 's3cret'): Certificate
+    {
+        return new Certificate(
+            publicKey: new PublicKey((string) file_get_contents(__DIR__ . '/fixtures/signing_cert.pem')),
+            privateKey: new PrivateKey($this->makeProtectedKey($format), $passphrase),
+        );
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function protectedKeyFormats(): array
+    {
+        return [
+            'PKCS#8' => ['PKCS8', '-----BEGIN ENCRYPTED PRIVATE KEY-----'],
+            'PKCS#1' => ['PKCS1', '-----BEGIN RSA PRIVATE KEY-----'],
+        ];
     }
 
     protected function makeIdpWithSigning(): Idp

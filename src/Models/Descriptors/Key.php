@@ -13,14 +13,12 @@ abstract readonly class Key
 
     public function toPem(): string
     {
-        $headers = $this->getHeaders();
-
-        $pattern = '/^' . $headers['start'] . '([^-]*)^' . $headers['end'] . '/m';
-
-        if (preg_match($pattern, $this->value)) {
+        // Already PEM, whatever its type: "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY"...
+        if (str_contains($this->value, '-----BEGIN ')) {
             return $this->value;
         }
 
+        $headers = $this->getHeaders();
         $data = chunk_split($this->value, 64, "\n");
 
         return $headers['start'] . "\n" . $data . $headers['end'] . "\n";

@@ -6,6 +6,7 @@ use DateTime;
 use Exception;
 use LightSaml\Context\Model\DeserializationContext;
 use LightSaml\Context\Model\SerializationContext;
+use LightSaml\Credential\KeyHelper;
 use LightSaml\Credential\X509Certificate;
 use LightSaml\Helper;
 use LightSaml\Model\Assertion\EncryptedAssertionReader;
@@ -150,8 +151,11 @@ class ServiceProviderWrapper
                 throw new SamlException('No encryption certificate configured to decrypt assertion');
             }
 
-            $key = new XMLSecurityKey(XMLSecurityKey::RSA_OAEP_MGF1P, ['type' => 'private']);
-            $key->loadKey($this->sp->encryption->privateKey->toPem());
+            $key = KeyHelper::createPrivateKey(
+                $this->sp->encryption->privateKey->toPem(),
+                $this->sp->encryption->privateKey->passphrase,
+                type: XMLSecurityKey::RSA_OAEP_MGF1P,
+            );
 
             // The key transport algorithm is taken from the incoming XML, not from $key. Since
             // xmlseclibs 4 an RSA-1.5 encrypted key is rejected here by default (Bleichenbacher).
