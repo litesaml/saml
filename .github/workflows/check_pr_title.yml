@@ -1,8 +1,7 @@
 name: Check PR title
 
-# pull_request_target also runs on forks without approval. Never check out or run the PR code here.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
